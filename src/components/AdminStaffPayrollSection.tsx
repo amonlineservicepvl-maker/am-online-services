@@ -125,11 +125,14 @@ export function AdminStaffPayrollSection() {
     isAdmin,
     shopBearerToken,
     shopAuthSetupRequired,
+    shopServerAvailable,
+    shopAuthStatusLoading,
     shopAdminUsername,
     signingIn,
     authError,
     clearAuthError,
     openLoginModal,
+    refreshShopAuthStatus,
     setupShopAdminCredentials,
     signInWithShopCredentials,
     changeAdminPassword,
@@ -877,6 +880,30 @@ export function AdminStaffPayrollSection() {
                   </p>
                 </div>
               </div>
+
+              {shopServerAvailable === false && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+                  <p className="font-bold">Admin API server is offline on this host</p>
+                  <p className="text-[11px] leading-relaxed text-amber-900">
+                    If the server was just waking up, retry the connection below. Otherwise ensure the
+                    app is deployed with full-stack Node hosting (<code>npm start</code>).
+                  </p>
+                  <button
+                    type="button"
+                    disabled={shopAuthStatusLoading}
+                    onClick={() => void refreshShopAuthStatus()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                    </span>
+                  </button>
+                </div>
+              )}
 
               {(unlockError || authError) && (
                 <div

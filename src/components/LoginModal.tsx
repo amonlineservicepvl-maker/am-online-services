@@ -15,6 +15,7 @@ import {
   LogIn,
   MailCheck,
   PhoneCall,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -81,6 +82,7 @@ export function LoginModal() {
     signInWithStaffCredentials,
     signInWithGoogle,
     signInWithGoogleRedirect,
+    signInWithMobileCustomer,
     sendCustomerPhoneOtp,
     verifyCustomerPhoneOtp,
     resetCustomerOtpFlow,
@@ -91,6 +93,7 @@ export function LoginModal() {
     completeCustomerPasswordReset,
     completeAdminPasswordReset,
     changeAdminPassword,
+    refreshShopAuthStatus,
     signOutAccount,
   } = useShopAuth();
 
@@ -158,9 +161,13 @@ export function LoginModal() {
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
   const [showAdminNewPassword, setShowAdminNewPassword] = useState(false);
 
+  const [quickMobName, setQuickMobName] = useState('');
+  const [quickMobPhone, setQuickMobPhone] = useState('');
+
   const [localError, setLocalError] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const [copiedCurrentHost, setCopiedCurrentHost] = useState(false);
 
   const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
@@ -588,6 +595,44 @@ export function LoginModal() {
     }
   };
 
+  const handleCopyCurrentHost = async () => {
+    if (!currentHost) return;
+    try {
+      await navigator.clipboard.writeText(currentHost);
+      setCopiedCurrentHost(true);
+      window.setTimeout(() => setCopiedCurrentHost(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleRetryServer = async () => {
+    setLocalError(null);
+    clearAuthError();
+    await refreshShopAuthStatus();
+  };
+
+  const handleModalQuickMobileSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const cleanName = quickMobName.trim();
+    const cleanPhone = normalizeIndianPhone(quickMobPhone);
+    if (cleanName.length < 2) {
+      setLocalError('Please enter your Name (at least 2 letters).');
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setLocalError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+    setLocalError(null);
+    clearAuthError();
+    signInWithMobileCustomer({
+      name: cleanName,
+      phone: cleanPhone,
+      showWelcome: true,
+    });
+  };
+
   const handleCopyBannerCreds = async () => {
     if (!signupSuccessBanner) return;
     const text = `AM Designs Login Credentials\nName: ${signupSuccessBanner.name}\nMobile ID: ${signupSuccessBanner.phone}\nEmail ID: ${signupSuccessBanner.email}\nPassword: ${signupSuccessBanner.password}`;
@@ -694,6 +739,7 @@ export function LoginModal() {
                 setAdminResetStep('none');
                 setLocalError(null);
                 clearAuthError();
+                void refreshShopAuthStatus();
               }}
               className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 loginModalTab === 'staff'
@@ -715,6 +761,7 @@ export function LoginModal() {
                 setAdminResetStep('none');
                 setLocalError(null);
                 clearAuthError();
+                void refreshShopAuthStatus();
               }}
               className={`inline-flex min-h-[40px] items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 loginModalTab === 'shop'
@@ -981,6 +1028,41 @@ export function LoginModal() {
                 </div>
               ) : loginModalTab === 'signup' ? (
                 <>
+                  {shopServerAvailable === false && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                      <p className="font-bold">Account server is waking up or offline on this host</p>
+                      <p className="text-[11px] leading-relaxed text-amber-900">
+                        You can retry the server check, sign up with Google below, or switch to{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoginModalTab('login');
+                            setLocalError(null);
+                            clearAuthError();
+                          }}
+                          className="font-bold text-teal-800 underline"
+                        >
+                          Quick Mobile Access
+                        </button>{' '}
+                        on the Login tab.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={shopAuthStatusLoading}
+                        onClick={() => void handleRetryServer()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1 text-[11px] font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
                   <form
                     onSubmit={(e) => void handleModalCustomerSignUp(e)}
                     noValidate
@@ -1623,6 +1705,85 @@ export function LoginModal() {
                       </p>
                     )}
                   </div>
+
+                  {(shopServerAvailable === false || phoneOtpNeedsSetup) && (
+                    <form
+                      onSubmit={handleModalQuickMobileSubmit}
+                      noValidate
+                      className="space-y-2.5 rounded-xl border border-teal-200 bg-gradient-to-br from-teal-50/80 to-blue-50/50 p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-slate-950">Quick Mobile Access</p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                            {shopServerAvailable === false
+                              ? 'Password server is offline here. Enter Name & Mobile Number to access services directly.'
+                              : 'Enter Name & 10-digit Mobile Number to access services directly without SMS.'}
+                          </p>
+                        </div>
+                        {shopServerAvailable === false && (
+                          <button
+                            type="button"
+                            disabled={shopAuthStatusLoading}
+                            onClick={() => void handleRetryServer()}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-teal-300 bg-white px-2 py-1 text-[10px] font-semibold text-teal-900 hover:bg-teal-50 disabled:opacity-60"
+                          >
+                            <RefreshCw
+                              className={`h-3 w-3 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                              aria-hidden="true"
+                            />
+                            <span>{shopAuthStatusLoading ? 'Checking...' : 'Retry'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor="modal-quick-name"
+                            className="block text-[11px] font-semibold text-slate-700"
+                          >
+                            Your Name <span className="text-red-600">*</span>
+                          </label>
+                          <input
+                            id="modal-quick-name"
+                            type="text"
+                            autoComplete="name"
+                            value={quickMobName}
+                            onChange={(e) => setQuickMobName(e.target.value)}
+                            placeholder="e.g., Senthil"
+                            className="mt-1 block min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="modal-quick-phone"
+                            className="block text-[11px] font-semibold text-slate-700"
+                          >
+                            10-Digit Mobile <span className="text-red-600">*</span>
+                          </label>
+                          <input
+                            id="modal-quick-phone"
+                            type="tel"
+                            inputMode="numeric"
+                            maxLength={12}
+                            value={quickMobPhone}
+                            onChange={(e) => setQuickMobPhone(e.target.value)}
+                            placeholder="9876543210"
+                            className="mt-1 block min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-teal-600 to-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:from-teal-700 hover:to-emerald-700"
+                      >
+                        <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Continue with Mobile Number</span>
+                      </button>
+                    </form>
+                  )}
                 </>
               )}
             </div>
@@ -1670,14 +1831,29 @@ export function LoginModal() {
                   </div>
                 </div>
               ) : shopServerAvailable === false ? (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2 text-xs text-amber-950">
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2.5 text-xs text-amber-950">
                   <p className="font-bold">
                     Staff login server is offline on this published URL
                   </p>
                   <p className="leading-relaxed text-amber-900">
-                    Deploy as a full-stack app (<code className="font-mono text-[11px]">npm start</code>)
+                    If Cloud Run was waking up, click Retry below. Otherwise, deploy as a
+                    full-stack app (<code className="font-mono text-[11px]">npm start</code>)
                     so staff logins can be verified on the server.
                   </p>
+                  <button
+                    type="button"
+                    disabled={shopAuthStatusLoading}
+                    onClick={() => void handleRetryServer()}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                    </span>
+                  </button>
                 </div>
               ) : (
                 <form
@@ -2207,21 +2383,68 @@ export function LoginModal() {
                       Checking shop login server...
                     </div>
                   ) : shopServerAvailable === false ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2 text-xs text-amber-950">
-                      <p className="font-bold">
-                        Username &amp; Password server is offline on this published URL
-                      </p>
-                      <p className="leading-relaxed text-amber-900">
-                        This published site is serving static files without the Express
-                        server (<code className="font-mono text-[11px]">node server.ts</code>
-                        ). To use Username &amp; Password on a published link, deploy as a
-                        full-stack app (Cloud Run with <code className="font-mono text-[11px]">npm start</code>),
-                        or add{' '}
-                        <code className="rounded bg-white px-1 py-0.5 font-mono text-[11px]">
-                          {currentHost || 'this domain'}
-                        </code>{' '}
-                        to Firebase Authorized Domains and sign in with Google below.
-                      </p>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3 text-xs text-amber-950">
+                      <div>
+                        <p className="font-bold">
+                          Username &amp; Password server is offline on this published URL
+                        </p>
+                        <p className="mt-1 leading-relaxed text-amber-900">
+                          If Cloud Run was starting up, click Retry below. For static hosting without
+                          Express (<code className="font-mono text-[11px]">node server.ts</code>), add
+                          this domain to Firebase Authorized Domains and sign in with Google below.
+                        </p>
+                      </div>
+
+                      {currentHost && (
+                        <div className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <code className="truncate font-mono text-[10px] font-semibold text-slate-900">
+                              {currentHost}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyCurrentHost()}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-800 hover:bg-slate-100"
+                            >
+                              {copiedCurrentHost ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                                  <span className="text-emerald-800">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                  <span>Copy Domain</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <a
+                            href={firebaseAuthorizedDomainsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 underline"
+                          >
+                            <span>Open Firebase Settings → Authorized domains</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={shopAuthStatusLoading}
+                        onClick={() => void handleRetryServer()}
+                        className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                        </span>
+                      </button>
                     </div>
                   ) : shopAuthSetupRequired ? (
                     <form

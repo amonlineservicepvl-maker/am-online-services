@@ -16,6 +16,7 @@ import {
   MailCheck,
   Phone,
   PhoneCall,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -159,6 +160,7 @@ export function PortalLoginCard() {
     changeAdminPassword,
     signInWithGoogle,
     signInWithGoogleRedirect,
+    signInWithMobileCustomer,
     sendCustomerPhoneOtp,
     verifyCustomerPhoneOtp,
     resetCustomerOtpFlow,
@@ -235,9 +237,14 @@ export function PortalLoginCard() {
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
   const [showAdminNewPassword, setShowAdminNewPassword] = useState(false);
 
+  // Quick Mobile Fallback states (when server or SMS OTP is unavailable)
+  const [quickMobName, setQuickMobName] = useState('');
+  const [quickMobPhone, setQuickMobPhone] = useState('');
+
   // Feedback states
   const [localError, setLocalError] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const [copiedCurrentHost, setCopiedCurrentHost] = useState(false);
 
   const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
@@ -709,6 +716,44 @@ export function PortalLoginCard() {
     } catch {
       // Ignore clipboard failure
     }
+  };
+
+  const handleCopyCurrentHost = async () => {
+    if (!currentHost) return;
+    try {
+      await navigator.clipboard.writeText(currentHost);
+      setCopiedCurrentHost(true);
+      window.setTimeout(() => setCopiedCurrentHost(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleRetryServer = async () => {
+    setLocalError(null);
+    clearAuthError();
+    await refreshShopAuthStatus();
+  };
+
+  const handleQuickMobileSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const cleanName = quickMobName.trim();
+    const cleanPhone = normalizeIndianPhone(quickMobPhone);
+    if (cleanName.length < 2) {
+      setLocalError('Please enter your Name (at least 2 letters).');
+      return;
+    }
+    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
+      setLocalError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
+    setLocalError(null);
+    clearAuthError();
+    signInWithMobileCustomer({
+      name: cleanName,
+      phone: cleanPhone,
+      showWelcome: true,
+    });
   };
 
   const handleCopyBannerCreds = async () => {
@@ -1568,20 +1613,124 @@ export function PortalLoginCard() {
                         <div className="flex-grow border-t border-slate-200" />
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={signingIn}
-                        onClick={() => void signInWithGoogle('login')}
-                        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
-                      >
-                        <UserCheck
-                          className="h-4 w-4 shrink-0 text-blue-700"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {signingIn ? 'Opening Google...' : 'Continue with Google Account'}
-                        </span>
-                      </button>
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={signingIn}
+                          onClick={() => void signInWithGoogle('login')}
+                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <UserCheck
+                            className="h-4 w-4 shrink-0 text-blue-700"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {signingIn ? 'Opening Google...' : 'Continue with Google Account'}
+                          </span>
+                        </button>
+
+                        {isTopLevelWindow && (
+                          <p className="text-center text-[11px] text-slate-500">
+                            Popup blocked?{' '}
+                            <button
+                              type="button"
+                              disabled={signingIn}
+                              onClick={() => void signInWithGoogleRedirect('login')}
+                              className="font-semibold text-blue-700 hover:underline disabled:opacity-60"
+                            >
+                              Use Full-Page Google Redirect
+                            </button>
+                          </p>
+                        )}
+                      </div>
+
+                      {(shopServerAvailable === false || phoneOtpNeedsSetup) && (
+                        <form
+                          onSubmit={handleQuickMobileSubmit}
+                          noValidate
+                          className="space-y-3 rounded-2xl border border-teal-200 bg-gradient-to-br from-teal-50/80 to-blue-50/50 p-4"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="text-xs font-bold text-slate-950">
+                                Quick Mobile Access
+                              </p>
+                              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                                {shopServerAvailable === false
+                                  ? 'Password server is waking up or unavailable on this host. Enter your Name & Mobile Number to access services immediately.'
+                                  : 'Enter your Name & 10-digit Mobile Number to enter services immediately without waiting for SMS.'}
+                              </p>
+                            </div>
+                            {shopServerAvailable === false && (
+                              <button
+                                type="button"
+                                disabled={shopAuthStatusLoading}
+                                onClick={() => void handleRetryServer()}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-teal-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-teal-900 hover:bg-teal-50 disabled:opacity-60"
+                              >
+                                <RefreshCw
+                                  className={`h-3 w-3 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                                  aria-hidden="true"
+                                />
+                                <span>{shopAuthStatusLoading ? 'Checking...' : 'Retry Server'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <div>
+                              <label
+                                htmlFor="gw-quick-name"
+                                className="block text-[11px] font-semibold text-slate-700"
+                              >
+                                Your Name <span className="text-red-600">*</span>
+                              </label>
+                              <input
+                                id="gw-quick-name"
+                                type="text"
+                                autoComplete="name"
+                                value={quickMobName}
+                                onChange={(e) => setQuickMobName(e.target.value)}
+                                placeholder="e.g., Senthil Kumar"
+                                className="mt-1 block min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-100"
+                              />
+                            </div>
+
+                            <div>
+                              <label
+                                htmlFor="gw-quick-phone"
+                                className="block text-[11px] font-semibold text-slate-700"
+                              >
+                                10-Digit Mobile <span className="text-red-600">*</span>
+                              </label>
+                              <div className="mt-1 flex">
+                                <span className="inline-flex items-center rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-2 text-xs font-semibold tabular-nums text-slate-700">
+                                  +91
+                                </span>
+                                <input
+                                  id="gw-quick-phone"
+                                  type="tel"
+                                  inputMode="tel"
+                                  maxLength={12}
+                                  value={quickMobPhone}
+                                  onChange={(e) => setQuickMobPhone(e.target.value)}
+                                  placeholder="9876543210"
+                                  className="block min-h-[40px] w-full rounded-r-lg border border-slate-300 bg-white px-3 py-1.5 text-sm tabular-nums text-slate-900 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-100"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            type="submit"
+                            className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-r from-teal-600 to-emerald-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-xs transition-all hover:from-teal-700 hover:to-emerald-700"
+                          >
+                            <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            <span>Continue with Mobile Number</span>
+                            <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          </button>
+                        </form>
+                      )}
                     </>
                   )}
                 </motion.div>
@@ -1597,6 +1746,37 @@ export function PortalLoginCard() {
                   transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                   className="mt-5 space-y-4"
                 >
+                  {shopServerAvailable === false && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950 space-y-2">
+                      <p className="font-bold">Account server is waking up or offline on this host</p>
+                      <p className="text-[11px] leading-relaxed text-amber-900">
+                        You can retry the server check, sign up with Google below, or switch to{' '}
+                        <button
+                          type="button"
+                          onClick={() => switchPortal('login')}
+                          className="font-bold text-teal-800 underline"
+                        >
+                          Quick Mobile Access
+                        </button>{' '}
+                        on the Login tab.
+                      </p>
+                      <button
+                        type="button"
+                        disabled={shopAuthStatusLoading}
+                        onClick={() => void handleRetryServer()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
                   <form
                     onSubmit={(e) => void handleCustomerSignUpSubmit(e)}
                     noValidate
@@ -1811,12 +1991,29 @@ export function PortalLoginCard() {
                   </div>
 
                   {shopServerAvailable === false ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-                      <p className="font-bold">Staff login server is unavailable here</p>
-                      <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
-                        Deploy with full-stack Node hosting (<code>npm start</code>) so
-                        staff accounts can be verified on the server.
-                      </p>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-3">
+                      <div>
+                        <p className="font-bold">Staff login server is unavailable right now</p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
+                          If your published Cloud Run server was just waking up, click Retry below.
+                          Otherwise, deploy with full-stack Node hosting (<code>npm start</code>) so
+                          staff accounts can be verified on the server.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={shopAuthStatusLoading}
+                        onClick={() => void handleRetryServer()}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                        </span>
+                      </button>
                     </div>
                   ) : (
                     <form
@@ -2353,16 +2550,65 @@ export function PortalLoginCard() {
                       Checking admin portal status...
                     </div>
                   ) : shopServerAvailable === false ? (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950">
-                      <p className="font-bold">Admin password server is offline on this host</p>
-                      <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
-                        Deploy with Cloud Run full-stack (<code>npm start</code>) for
-                        password login, or authorize{' '}
-                        <code className="rounded bg-white px-1 py-0.5 font-mono">
-                          {currentHost || 'this domain'}
-                        </code>{' '}
-                        in Firebase and sign in with Google below.
-                      </p>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 space-y-3">
+                      <div>
+                        <p className="font-bold">Admin password server is offline on this host</p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-amber-900">
+                          If Cloud Run was starting up, click Retry below. For static hosting without
+                          a Node backend, authorize this domain in Firebase and sign in with Google below.
+                        </p>
+                      </div>
+
+                      {currentHost && (
+                        <div className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <code className="truncate font-mono text-[10px] font-semibold text-slate-900">
+                              {currentHost}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyCurrentHost()}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-800 hover:bg-slate-100"
+                            >
+                              {copiedCurrentHost ? (
+                                <>
+                                  <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                                  <span className="text-emerald-800">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                  <span>Copy Domain</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <a
+                            href={firebaseAuthorizedDomainsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 underline"
+                          >
+                            <span>Open Firebase Settings → Authorized domains</span>
+                            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={shopAuthStatusLoading}
+                        onClick={() => void handleRetryServer()}
+                        className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100/60 disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${shopAuthStatusLoading ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {shopAuthStatusLoading ? 'Checking Server...' : 'Retry Server Connection'}
+                        </span>
+                      </button>
                     </div>
                   ) : shopAuthSetupRequired ? (
                     <form

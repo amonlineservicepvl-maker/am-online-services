@@ -69,8 +69,11 @@ function loadSavedMobileSession(): MobileCustomerSession | null {
     ) {
       return {
         id: typeof parsed.id === 'string' ? parsed.id : `mob-${parsed.phone}`,
+        firstName: typeof parsed.firstName === 'string' ? parsed.firstName : undefined,
+        lastName: typeof parsed.lastName === 'string' ? parsed.lastName : undefined,
         name: parsed.name.trim(),
         phone: parsed.phone,
+        email: typeof parsed.email === 'string' ? parsed.email : undefined,
         village: typeof parsed.village === 'string' ? parsed.village : '',
         createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : 'Today',
       };
@@ -242,7 +245,7 @@ interface ShopAuthContextValue {
   closeLoginModal: () => void;
   setLoginModalTab: (tab: LoginTab) => void;
   clearAuthError: () => void;
-  refreshShopAuthStatus: () => Promise<void>;
+  refreshShopAuthStatus: () => Promise<boolean>;
   setupShopAdminCredentials: (username: string, password: string) => Promise<boolean>;
   signInWithShopCredentials: (username: string, password: string) => Promise<boolean>;
   signInWithStaffCredentials: (username: string, password: string) => Promise<boolean>;
@@ -258,6 +261,7 @@ interface ShopAuthContextValue {
     name: string;
     phone: string;
     village?: string;
+    showWelcome?: boolean;
   }) => MobileCustomerSession;
   signUpCustomerAccount: (input: {
     firstName: string;
@@ -610,6 +614,7 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     name: string;
     phone: string;
     village?: string;
+    showWelcome?: boolean;
   }): MobileCustomerSession => {
     const cleanPhone = input.phone.replace(/\D/g, '').slice(-10);
     const session: MobileCustomerSession = {
@@ -626,6 +631,13 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     setMobileCustomer(session);
     setAuthError(null);
     setLoginModalOpen(false);
+    if (input.showWelcome) {
+      setLoginWelcome({
+        visible: true,
+        name: session.name,
+        roleLabel: 'Customer Portal',
+      });
+    }
     try {
       localStorage.setItem(MOBILE_SESSION_KEY, JSON.stringify(session));
     } catch {
@@ -1199,13 +1211,21 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
     return contentType.toLowerCase().includes('application/json');
   };
 
-  const refreshShopAuthStatus = async () => {
+  const refreshShopAuthStatus = async (): Promise<boolean> => {
     setShopAuthStatusLoading(true);
     try {
-      const res = await fetch('/api/shop-auth/status', { cache: 'no-store' });
-      if (!res.ok || !isJsonResponse(res)) {
+      let res = await fetch('/api/shop-auth/status', { cache: 'no-store' }).catch(
+        () => null
+      );
+      if (!res || res.status >= 500) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        res = await fetch('/api/shop-auth/status', { cache: 'no-store' }).catch(
+          () => null
+        );
+      }
+      if (!res || !res.ok || !isJsonResponse(res)) {
         setShopServerAvailable(false);
-        return;
+        return false;
       }
       const data = (await res.json()) as {
         setupRequired?: boolean;
@@ -1220,15 +1240,17 @@ export function ShopAuthProvider({ children }: { children: ReactNode }) {
       );
       setShopAuthMode(data.mode ?? null);
       setEmailDeliveryConfigured(Boolean(data.emailDeliveryConfigured));
+      return true;
     } catch {
       setShopServerAvailable(false);
+      return false;
     } finally {
       setShopAuthStatusLoading(false);
     }
   };
 
   useEffect(() => {
-    if (!isAuthenticated || (loginModalOpen && (loginModalTab === 'shop' || loginModalTab === 'staff'))) {
+    if (!isAuthenticated || loginModalOpen) {
       void refreshShopAuthStatus();
     }
   }, [isAuthenticated, loginModalOpen, loginModalTab]);

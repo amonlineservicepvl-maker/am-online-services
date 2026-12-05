@@ -6,11 +6,15 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 
 const PORT = Number(process.env.PORT) || 3000;
-const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const ROOT_DIR =
+  typeof import.meta.dirname === 'string' && import.meta.dirname
+    ? import.meta.dirname
+    : process.cwd();
+const IS_PRODUCTION =
+  process.env.NODE_ENV === 'production' ||
+  process.env.npm_lifecycle_event === 'start' ||
+  Boolean(process.env.K_SERVICE);
 
-// Ephemeral in-memory HMAC signing secret if SHOP_SESSION_SECRET env is not set
-const SESSION_SIGNING_SECRET =
-  process.env.SHOP_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 function resolveWritableDataDir(): string {
@@ -38,6 +42,28 @@ const STAFF_STORE_PATH = path.join(DATA_DIR, 'staff-accounts.json');
 const CUSTOMER_STORE_PATH = path.join(DATA_DIR, 'customer-accounts.json');
 const PASSWORD_RESET_STORE_PATH = path.join(DATA_DIR, 'password-resets.json');
 const WORKSPACE_STORE_PATH = path.join(DATA_DIR, 'shop-workspace.json');
+const SESSION_SECRET_PATH = path.join(DATA_DIR, '.session-secret');
+
+function resolveSessionSigningSecret(): string {
+  const envSecret = (process.env.SHOP_SESSION_SECRET ?? '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  try {
+    if (fs.existsSync(SESSION_SECRET_PATH)) {
+      const existing = fs.readFileSync(SESSION_SECRET_PATH, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_PATH, generated, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SESSION_SIGNING_SECRET = resolveSessionSigningSecret();
 
 const SHOP_OWNER_EMAIL = 'amonlineservicepvl@gmail.com';
 const INITIAL_ADMIN_USERNAME = 'admin2026';
@@ -181,16 +207,24 @@ interface AuthenticatedShopRequest extends Request {
   shopUser?: ShopTokenPayload;
 }
 
-// Simple per-IP rate limiter for auth endpoints
+// Per-IP & endpoint rate limiter for auth routes with expired-bucket pruning
 const authAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
 const AUTH_WINDOW_MS = 10 * 60 * 1000;
-const AUTH_MAX_ATTEMPTS = 20;
+const AUTH_MAX_ATTEMPTS = 35;
 
-function checkAuthRateLimit(ip: string): boolean {
+function checkAuthRateLimit(ip: string, scope = 'auth'): boolean {
   const now = Date.now();
-  const bucket = authAttemptBuckets.get(ip);
+  if (authAttemptBuckets.size > 500) {
+    for (const [key, entry] of authAttemptBuckets.entries()) {
+      if (entry.resetAt <= now) {
+        authAttemptBuckets.delete(key);
+      }
+    }
+  }
+  const bucketKey = `${ip}::${scope}`;
+  const bucket = authAttemptBuckets.get(bucketKey);
   if (!bucket || bucket.resetAt <= now) {
-    authAttemptBuckets.set(ip, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+    authAttemptBuckets.set(bucketKey, { count: 1, resetAt: now + AUTH_WINDOW_MS });
     return true;
   }
   if (bucket.count >= AUTH_MAX_ATTEMPTS) {
@@ -392,9 +426,20 @@ function resolveSafeAppOrigin(req: Request): string {
   if (envUrl.startsWith('https://') || envUrl.startsWith('http://')) {
     return envUrl;
   }
-  const proto = req.protocol === 'https' ? 'https' : 'http';
-  const host = req.get('host') || `localhost:${PORT}`;
-  return `${proto}://${host}`;
+  const forwardedProto = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const proto =
+    forwardedProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+  const forwardedHost = String(req.headers['x-forwarded-host'] ?? '')
+    .split(',')[0]
+    ?.trim();
+  const rawHost = forwardedHost || req.get('host') || `localhost:${PORT}`;
+  const safeHost = /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)
+    ? rawHost
+    : `localhost:${PORT}`;
+  return `${proto}://${safeHost}`;
 }
 
 function isEmailProviderConfigured(): boolean {
@@ -829,8 +874,16 @@ async function startServer(): Promise<void> {
   });
 
   // ---------------------------------------------------------------------------
-  // Shop Admin Authentication Routes
+  // Health & Shop Admin Authentication Routes
   // ---------------------------------------------------------------------------
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      mode: IS_PRODUCTION ? 'production' : 'development',
+    });
+  });
+
   app.get('/api/shop-auth/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const envStaffUser = (process.env.SHOP_STAFF_USERNAME ?? '').trim();
@@ -853,7 +906,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/setup', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many attempts. Please wait a few minutes before trying again.',
       });
@@ -924,7 +977,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/login', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many login attempts. Please wait a few minutes before retrying.',
       });
@@ -971,7 +1024,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/forgot-password', async (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many reset requests. Please wait a few minutes before retrying.',
       });
@@ -1077,7 +1130,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/reset-password', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many attempts. Please wait a few minutes before retrying.',
       });
@@ -1160,7 +1213,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/change-password', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many attempts. Please wait a few minutes before retrying.',
       });
@@ -1276,7 +1329,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/shop-auth/staff-login', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many login attempts. Please wait a few minutes before retrying.',
       });
@@ -2020,7 +2073,7 @@ async function startServer(): Promise<void> {
   // ---------------------------------------------------------------------------
   app.post('/api/customer-auth/signup', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many attempts. Please wait a few minutes before retrying.',
       });
@@ -2130,7 +2183,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/customer-auth/login', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many login attempts. Please wait a few minutes before retrying.',
       });
@@ -2200,7 +2253,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/customer-auth/forgot-password', async (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many reset requests. Please wait a few minutes before retrying.',
       });
@@ -2316,7 +2369,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/customer-auth/reset-password', (req, res) => {
     const ip = req.ip || 'unknown';
-    if (!checkAuthRateLimit(ip)) {
+    if (!checkAuthRateLimit(ip, req.path)) {
       res.status(429).json({
         error: 'Too many attempts. Please wait a few minutes before retrying.',
       });
@@ -2398,13 +2451,22 @@ async function startServer(): Promise<void> {
   // ---------------------------------------------------------------------------
   // Frontend Serving (Vite middleware in dev, static dist/ in production)
   // ---------------------------------------------------------------------------
-  const distDir = path.resolve(process.cwd(), 'dist');
+  const distDir = path.resolve(ROOT_DIR, 'dist');
   const distIndexPath = path.join(distDir, 'index.html');
-  const srcEntryPath = path.resolve(process.cwd(), 'src', 'main.tsx');
+  const srcEntryPath = path.resolve(ROOT_DIR, 'src', 'main.tsx');
   const shouldServeStatic =
-    IS_PRODUCTION || (fs.existsSync(distIndexPath) && !fs.existsSync(srcEntryPath));
+    (IS_PRODUCTION && fs.existsSync(distIndexPath)) ||
+    (fs.existsSync(distIndexPath) && !fs.existsSync(srcEntryPath));
 
   const mountStaticDist = () => {
+    if (!fs.existsSync(distIndexPath)) {
+      app.get('*', (_req, res) => {
+        res
+          .status(503)
+          .send('Application bundle is building. Please refresh in a few seconds.');
+      });
+      return;
+    }
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(distIndexPath);
